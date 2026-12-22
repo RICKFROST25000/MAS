@@ -58,22 +58,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-
-      - name: Install Android SDK components
+       name: Install Android SDK components
         shell: bash
         run: |
           set -euo pipefail
 
           sdkmanager \
-            "platforms;android-37" \
+            "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;${NDK_VERSION}"
 
           yes | sdkmanager --licenses >/dev/null
+
+          echo "Installed Android SDK packages:"
+          sdkmanager --list_installed
 
       - name: Set up Go
         uses: actions/setup-go@v5
