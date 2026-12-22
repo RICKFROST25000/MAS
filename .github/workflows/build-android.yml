@@ -36,16 +36,24 @@ env:
   GO_VERSION: "1.24.x"
   NDK_VERSION: "27.2.12479018"
 
+  ANDROID_COMPILE_SDK: "36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
   ANDROID_API: "24"
+
   STAGING_DIR: build/native-staging
 
 jobs:
   build:
-    name: Build Android VPN and Native Components
+    name: Build VICTOR-SALAKI Android VPN
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
+
+      # -----------------------------------------
+      # CHECKOUT AND BUILD ENVIRONMENT
+      # -----------------------------------------
+
       - name: Checkout Android application
         uses: actions/checkout@v4
         with:
@@ -57,36 +65,53 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-       name: Install Android SDK components
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      # -----------------------------------------
+      # FIXED ANDROID SDK INSTALLATION
+      # -----------------------------------------
+
+      - name: Install Android SDK components
         shell: bash
         run: |
           set -euo pipefail
 
-          sdkmanager \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;${NDK_VERSION}"
+          echo "Accepting Android SDK licences..."
 
           yes | sdkmanager --licenses >/dev/null
 
-          echo "Installed Android SDK packages:"
-          sdkmanager --list_installed
+          echo "Installing Android SDK packages..."
+
+          sdkmanager \
+            "platforms;android-${ANDROID_COMPILE_SDK}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${NDK_VERSION}"
+
+          echo "Verifying Android SDK installation..."
+
+          test -d "${ANDROID_HOME}/platforms/android-${ANDROID_COMPILE_SDK}"
+          test -d "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}"
+          test -d "${ANDROID_HOME}/ndk/${NDK_VERSION}"
+
+          echo "ANDROID_HOME=${ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+          echo "Android SDK installation completed."
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Set up native build environment
+      - name: Prepare build directories
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "ANDROID_HOME=${ANDROID_HOME}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
-
-          echo "${HOME}/go/bin" >> "$GITHUB_PATH"
 
           mkdir -p "${STAGING_DIR}/tun2socks"
           mkdir -p "${STAGING_DIR}/masterdnsvpn"
@@ -95,12 +120,14 @@ jobs:
           mkdir -p app/src/main/assets/native/arm64-v8a
           mkdir -p app/src/main/assets/native/armeabi-v7a
 
-          go version
-          java -version
+          echo "${HOME}/go/bin" >> "$GITHUB_PATH"
 
-      # --------------------------------------------------
-      # TUN2SOCKS SOURCE
-      # --------------------------------------------------
+          java -version
+          go version
+
+      # -----------------------------------------
+      # DOWNLOAD TUN2SOCKS
+      # -----------------------------------------
 
       - name: Download tun2socks v2.6.0
         shell: bash
@@ -116,14 +143,16 @@ jobs:
           cd /tmp/tun2socks
 
           echo "Checking tun2socks version..."
+
           git describe --tags --exact-match
 
-          echo "Checking Go module..."
-          go env GOMOD
+          echo "Checking engine package..."
 
-      # --------------------------------------------------
-      # FIX: GOMOBILE MISSING X/MOBILE DEPENDENCY
-      # --------------------------------------------------
+          go list ./engine
+
+      # -----------------------------------------
+      # INSTALL GOMOBILE
+      # -----------------------------------------
 
       - name: Install gomobile and gobind
         shell: bash
@@ -140,7 +169,11 @@ jobs:
 
           gomobile init
 
-      - name: Add gomobile dependency to tun2socks module
+      # -----------------------------------------
+      # FIX GOMOBILE MODULE DEPENDENCY
+      # -----------------------------------------
+
+      - name: Add gomobile dependency to tun2socks
         working-directory: /tmp/tun2socks
         shell: bash
         env:
@@ -148,23 +181,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Adding the missing gomobile module dependency..."
-
           go get golang.org/x/mobile/bind
 
           go mod download
 
-          echo "Verifying the binding package..."
-
           go list golang.org/x/mobile/bind
 
-          echo "Checking tun2socks engine package..."
+          echo "gomobile dependency verified."
 
-          go list ./engine
-
-      # --------------------------------------------------
-      # BUILD TUN2SOCKS ANDROID AAR
-      # --------------------------------------------------
+      # -----------------------------------------
+      # BUILD TUN2SOCKS AAR
+      # -----------------------------------------
 
       - name: Build tun2socks Android AAR
         working-directory: /tmp/tun2socks
@@ -187,21 +214,21 @@ jobs:
 
           echo "tun2socks AAR generated."
 
-      - name: Verify tun2socks Android architectures
+      - name: Verify tun2socks architectures
         shell: bash
         run: |
           set -euo pipefail
 
           AAR="${STAGING_DIR}/tun2socks/tun2socks.aar"
 
-          unzip -l "${AAR}" > /tmp/tun2socks-aar-list.txt
+          unzip -l "${AAR}" > /tmp/aar-list.txt
 
-          grep -q "jni/arm64-v8a/" /tmp/tun2socks-aar-list.txt
-          grep -q "jni/armeabi-v7a/" /tmp/tun2socks-aar-list.txt
+          grep -q "jni/arm64-v8a/" /tmp/aar-list.txt
+          grep -q "jni/armeabi-v7a/" /tmp/aar-list.txt
 
-          echo "ARM64 and ARMv7 libraries found in AAR."
+          echo "ARM64 and ARMv7 libraries verified."
 
-      - name: Install tun2socks AAR into Android project
+      - name: Install tun2socks AAR
         shell: bash
         run: |
           set -euo pipefail
@@ -212,11 +239,11 @@ jobs:
 
           test -s app/libs/tun2socks.aar
 
-      # --------------------------------------------------
-      # MASTERDNSVPN SOURCE
-      # --------------------------------------------------
+      # -----------------------------------------
+      # DOWNLOAD MASTERDNSVPN
+      # -----------------------------------------
 
-      - name: Download MasterDnsVPN source
+      - name: Download MasterDnsVPN
         shell: bash
         env:
           MASTERDNSVPN_REPO_TOKEN: ${{ secrets.MASTERDNSVPN_REPO_TOKEN }}
@@ -227,7 +254,9 @@ jobs:
           REPO_URL="https://github.com/${MASTERDNSVPN_REPO}.git"
 
           if [ -n "${MASTERDNSVPN_REPO_TOKEN:-}" ]; then
-            AUTH="$(printf 'x-access-token:%s' "${MASTERDNSVPN_REPO_TOKEN}" | base64 -w0)"
+
+            AUTH="$(printf 'x-access-token:%s' \
+              "${MASTERDNSVPN_REPO_TOKEN}" | base64 -w0)"
 
             git -c "http.extraheader=AUTHORIZATION: basic ${AUTH}" \
               clone \
@@ -235,12 +264,15 @@ jobs:
               --branch "${MASTERDNSVPN_REF}" \
               "${REPO_URL}" \
               /tmp/masterdnsvpn
+
           else
+
             git clone \
               --depth 1 \
               --branch "${MASTERDNSVPN_REF}" \
               "${REPO_URL}" \
               /tmp/masterdnsvpn
+
           fi
 
           cd /tmp/masterdnsvpn
@@ -248,17 +280,16 @@ jobs:
           echo "MasterDnsVPN revision:"
           git rev-parse HEAD
 
-          echo "Checking client entry point..."
+          test -f go.mod
           test -f cmd/client/main.go
 
-          echo "Checking Go module..."
-          go env GOMOD
+          echo "MasterDnsVPN client entry point verified."
 
-      # --------------------------------------------------
+      # -----------------------------------------
       # BUILD MASTERDNSVPN ARM64
-      # --------------------------------------------------
+      # -----------------------------------------
 
-      - name: Build MasterDnsVPN Android ARM64 executable
+      - name: Build MasterDnsVPN ARM64
         working-directory: /tmp/masterdnsvpn
         shell: bash
         env:
@@ -283,11 +314,11 @@ jobs:
 
           test -s "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/masterdnsvpn-client-arm64-v8a"
 
-      # --------------------------------------------------
+      # -----------------------------------------
       # BUILD MASTERDNSVPN ARMV7
-      # --------------------------------------------------
+      # -----------------------------------------
 
-      - name: Build MasterDnsVPN Android ARMv7 executable
+      - name: Build MasterDnsVPN ARMv7
         working-directory: /tmp/masterdnsvpn
         shell: bash
         env:
@@ -313,11 +344,11 @@ jobs:
 
           test -s "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/masterdnsvpn-client-armeabi-v7a"
 
-      # --------------------------------------------------
+      # -----------------------------------------
       # VERIFY NATIVE EXECUTABLES
-      # --------------------------------------------------
+      # -----------------------------------------
 
-      - name: Verify MasterDnsVPN native executables
+      - name: Verify MasterDnsVPN binaries
         shell: bash
         run: |
           set -euo pipefail
@@ -330,19 +361,19 @@ jobs:
           file "${ARM64}"
           file "${ARMV7}"
 
-          readelf -h "${ARM64}" | grep -E "Class|Machine"
-          readelf -h "${ARMV7}" | grep -E "Class|Machine"
+          readelf -h "${ARM64}"
+          readelf -h "${ARMV7}"
 
           readelf -h "${ARM64}" | grep -q "ELF64"
           readelf -h "${ARMV7}" | grep -q "ELF32"
 
           sha256sum "${ARM64}" "${ARMV7}"
 
-      # --------------------------------------------------
-      # PACKAGE NATIVE EXECUTABLES
-      # --------------------------------------------------
+      # -----------------------------------------
+      # PACKAGE MASTERDNSVPN BINARIES
+      # -----------------------------------------
 
-      - name: Install MasterDnsVPN Android executables
+      - name: Package MasterDnsVPN binaries
         shell: bash
         run: |
           set -euo pipefail
@@ -361,11 +392,11 @@ jobs:
           test -s app/src/main/assets/native/arm64-v8a/masterdnsvpn-client
           test -s app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client
 
-      # --------------------------------------------------
-      # ANDROID PROJECT VALIDATION
-      # --------------------------------------------------
+      # -----------------------------------------
+      # VERIFY PROJECT PACKAGING
+      # -----------------------------------------
 
-      - name: Verify Android native packaging
+      - name: Verify native components
         shell: bash
         run: |
           set -euo pipefail
@@ -376,7 +407,11 @@ jobs:
 
           test -s app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client
 
-          echo "All native components are staged."
+          echo "All native components staged."
+
+      # -----------------------------------------
+      # GRADLE AND UNIT TESTS
+      # -----------------------------------------
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -393,11 +428,11 @@ jobs:
             --no-daemon \
             :app:testDebugUnitTest
 
-      # --------------------------------------------------
+      # -----------------------------------------
       # BUILD APK
-      # --------------------------------------------------
+      # -----------------------------------------
 
-      - name: Build Android debug APK
+      - name: Build Android APK
         shell: bash
         run: |
           set -euo pipefail
@@ -410,33 +445,13 @@ jobs:
 
           test -s "${APK}"
 
-          echo "APK successfully generated."
           ls -lh "${APK}"
 
-      # --------------------------------------------------
-      # UPLOAD BUILD OUTPUTS
-      # --------------------------------------------------
+      # -----------------------------------------
+      # GENERATE CHECKSUMS
+      # -----------------------------------------
 
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: VICTOR-SALAKI-Android-APK
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload native build components
-        uses: actions/upload-artifact@v4
-        with:
-          name: VICTOR-SALAKI-Native-Components
-          path: |
-            build/native-staging/tun2socks/tun2socks.aar
-            build/native-staging/masterdnsvpn/masterdnsvpn-client-arm64-v8a
-            build/native-staging/masterdnsvpn/masterdnsvpn-client-armeabi-v7a
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload build checksums
+      - name: Generate SHA256 checksums
         shell: bash
         run: |
           set -euo pipefail
@@ -446,7 +461,34 @@ jobs:
             app/src/main/assets/native/arm64-v8a/masterdnsvpn-client \
             app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client \
             app/build/outputs/apk/debug/app-debug.apk \
-            > build/native-staging/SHA256SUMS.txt
+            > "${STAGING_DIR}/SHA256SUMS.txt"
+
+      # -----------------------------------------
+      # UPLOAD APK
+      # -----------------------------------------
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VICTOR-SALAKI-Android-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      # -----------------------------------------
+      # UPLOAD NATIVE COMPONENTS
+      # -----------------------------------------
+
+      - name: Upload native components
+        uses: actions/upload-artifact@v4
+        with:
+          name: VICTOR-SALAKI-Native-Components
+          path: |
+            build/native-staging/tun2socks/tun2socks.aar
+            build/native-staging/masterdnsvpn/masterdnsvpn-client-arm64-v8a
+            build/native-staging/masterdnsvpn/masterdnsvpn-client-armeabi-v7a
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload checksums
         uses: actions/upload-artifact@v4
