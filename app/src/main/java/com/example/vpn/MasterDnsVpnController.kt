@@ -1,6 +1,7 @@
 package com.example.vpn
 
 import android.content.Context
+import android.os.Build
 import com.example.core.SecretRedactor
 import com.example.core.VpnProfile
 import java.io.File
@@ -30,31 +31,98 @@ interface MasterDnsEngineAdapter {
 }
 
 /**
- * Default adapter that supports either:
- * 1) Staged native executable `libmasterdnsvpn.so` inside `applicationInfo.nativeLibraryDir`
- * 2) Staged gomobile AAR class `masterdnsvpn.Masterdnsvpn` (optional fork export)
+ * Launches the MasterDnsVPN Android executable staged in:
+ * assets/native/<abi>/masterdnsvpn-client
+ *
+ * This is a PIE executable, not a JNI shared library. It must not be looked
+ * up in applicationInfo.nativeLibraryDir or loaded with System.loadLibrary.
  */
 class NativeMasterDnsEngineAdapter(
     private val context: Context,
 ) : MasterDnsEngineAdapter {
+    companion object {
+        private const val ASSET_BINARY_NAME = "masterdnsvpn-client"
+        private const val SOCKS_STARTUP_TIMEOUT_MS = 8_000L
+    }
+
     private var process: Process? = null
     private var readerJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO)
 
-    private val nativeBinary: File
-        get() = File(context.applicationInfo.nativeLibraryDir, "libmasterdnsvpn.so")
+    @Volatile
+    private var selectedAbi: String? = null
 
-    private val aarClass: Class<*>? = runCatching { Class.forName("masterdnsvpn.Masterdnsvpn") }.getOrNull()
+    private val supportedAssetAbi: String?
+        get() = Build.SUPPORTED_ABIS.firstNotNullOfOrNull { abi ->
+            when (abi) {
+                "arm64-v8a" -> "arm64-v8a"
+                "armeabi-v7a", "armeabi" -> "armeabi-v7a"
+                else -> null
+            }
+        }
+
+    private fun assetPath(): String? {
+        val abi = supportedAssetAbi ?: return null
+        val path = "native/$abi/$ASSET_BINARY_NAME"
+        return runCatching {
+            context.assets.open(path).use { /* Verify that the APK contains the asset. */ }
+            selectedAbi = abi
+            path
+        }.getOrNull()
+    }
 
     override val isNativeAvailable: Boolean
-        get() = nativeBinary.exists() || aarClass != null
+        get() = assetPath() != null
 
     override val artifactDescription: String
-        get() = when {
-            nativeBinary.exists() -> "Native binary libmasterdnsvpn.so (${nativeBinary.length()} bytes)"
-            aarClass != null -> "Go AAR binding masterdnsvpn.Masterdnsvpn"
-            else -> "Not staged in this build (built via GitHub Actions)"
+        get() {
+            val path = assetPath()
+            return if (path != null) {
+                "MasterDnsVPN executable in assets/$path"
+            } else {
+                "MasterDnsVPN executable is missing for supported ABIs: " +
+                    Build.SUPPORTED_ABIS.joinToString()
+            }
         }
+
+    private fun installExecutable(): File {
+        val asset = assetPath()
+            ?: throw IllegalStateException(artifactDescription)
+        val binDir = File(context.noBackupFilesDir, "native").apply {
+            if (!exists() && !mkdirs()) {
+                throw IllegalStateException("Cannot create private native directory: $absolutePath")
+            }
+        }
+        val destination = File(binDir, ASSET_BINARY_NAME)
+        val temporary = File(binDir, "$ASSET_BINARY_NAME.tmp")
+
+        context.assets.open(asset).use { input ->
+            temporary.outputStream().buffered().use { output ->
+                input.copyTo(output)
+                output.flush()
+            }
+        }
+
+        if (temporary.length() <= 0L) {
+            temporary.delete()
+            throw IllegalStateException("Extracted MasterDnsVPN executable is empty.")
+        }
+        if (destination.exists() && !destination.delete()) {
+            temporary.delete()
+            throw IllegalStateException("Cannot replace previous MasterDnsVPN executable.")
+        }
+        if (!temporary.renameTo(destination)) {
+            temporary.delete()
+            throw IllegalStateException("Cannot install MasterDnsVPN executable.")
+        }
+
+        destination.setReadable(true, true)
+        destination.setWritable(true, true)
+        if (!destination.setExecutable(true, true) || !destination.canExecute()) {
+            throw IllegalStateException("Android could not mark MasterDnsVPN executable as executable.")
+        }
+        return destination
+    }
 
     override fun start(
         configFile: File,
@@ -62,44 +130,57 @@ class NativeMasterDnsEngineAdapter(
         profile: VpnProfile,
         onOutputLine: (String) -> Unit,
     ): MasterDnsStartResult {
-        if (nativeBinary.exists() && nativeBinary.canExecute()) {
-            return runCatching {
-                val pb = ProcessBuilder(
-                    nativeBinary.absolutePath,
-                    "-config",
-                    configFile.absolutePath,
-                ).redirectErrorStream(true)
-                pb.directory(configFile.parentFile)
-                val proc = pb.start()
-                process = proc
-                readerJob = scope.launch {
+        if (process?.isAlive == true) {
+            return MasterDnsStartResult.Failed("MasterDnsVPN process is already running.")
+        }
+
+        return runCatching {
+            val executable = installExecutable()
+            val command = mutableListOf(
+                executable.absolutePath,
+                "-config",
+                configFile.absolutePath,
+            )
+            if (resolversFile.exists()) {
+                command += listOf("-resolvers", resolversFile.absolutePath)
+            }
+
+            val proc = ProcessBuilder(command)
+                .directory(configFile.parentFile)
+                .redirectErrorStream(true)
+                .start()
+            // The Android app is non-interactive. Closing stdin prevents the
+            // upstream CLI's "Press Enter to exit" error path from hanging.
+            runCatching { proc.outputStream.close() }
+            process = proc
+            readerJob = scope.launch {
+                runCatching {
                     proc.inputStream.bufferedReader().useLines { lines ->
                         lines.forEach { line ->
                             onOutputLine(SecretRedactor.redact(line))
                         }
                     }
                 }
-                MasterDnsStartResult.Started("libmasterdnsvpn.so", configFile.absolutePath)
-            }.getOrElse { ex ->
-                MasterDnsStartResult.Failed("Failed to launch libmasterdnsvpn.so: ${ex.message}")
             }
-        }
 
-        val cls = aarClass
-        if (cls != null) {
-            return runCatching {
-                cls.getMethod("start", String::class.java).invoke(null, configFile.absolutePath)
-                MasterDnsStartResult.Started("masterdnsvpn.aar", configFile.absolutePath)
-            }.getOrElse { ex ->
-                MasterDnsStartResult.Failed("Failed to start MasterDnsVPN AAR: ${ex.cause?.message ?: ex.message}")
+            // Give an immediate process failure a chance to surface before
+            // reporting startup as successful. The service separately checks
+            // that the configured SOCKS5 listener actually becomes reachable.
+            Thread.sleep(250L)
+            if (!proc.isAlive) {
+                val exitCode = proc.exitValue()
+                process = null
+                throw IllegalStateException("MasterDnsVPN exited during startup (code $exitCode). Check its startup output.")
             }
-        }
 
-        return MasterDnsStartResult.Failed(
-            reason = "MasterDnsVPN native client (libmasterdnsvpn.so or AAR) is not staged in this build. " +
-                "Use the automated GitHub Actions workflow to build ARM64/ARMv7 native artifacts.",
-            missingNativeArtifact = true,
-        )
+            MasterDnsStartResult.Started("masterdnsvpn-client", configFile.absolutePath)
+        }.getOrElse { ex ->
+            MasterDnsStartResult.Failed(
+                reason = "Failed to install or launch MasterDnsVPN: ${ex.cause?.message ?: ex.message ?: ex.javaClass.simpleName}",
+                missingNativeArtifact = ex is IllegalStateException &&
+                    (ex.message?.contains("missing for supported ABIs") == true),
+            )
+        }
     }
 
     override fun stop() {
@@ -107,19 +188,16 @@ class NativeMasterDnsEngineAdapter(
         readerJob = null
         process?.let { proc ->
             runCatching { proc.destroy() }
-            runCatching { proc.destroyForcibly() }
+            runCatching {
+                if (!proc.waitFor(750L, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    proc.destroyForcibly()
+                }
+            }
         }
         process = null
-        aarClass?.let { cls ->
-            runCatching { cls.getMethod("stop").invoke(null) }
-        }
     }
 
-    override fun isProcessAlive(): Boolean {
-        val proc = process
-        if (proc != null) return proc.isAlive
-        return aarClass != null
-    }
+    override fun isProcessAlive(): Boolean = process?.isAlive == true
 }
 
 /**
