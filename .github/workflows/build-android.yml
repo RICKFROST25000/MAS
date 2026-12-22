@@ -66,6 +66,17 @@ jobs:
           java-version: "21"
           cache: gradle
 
+      - name: Verify Java installation
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "JAVA_HOME=${JAVA_HOME}"
+          java -version
+          javac -version
+
+          java -version 2>&1 | grep -q '21\.'
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -406,6 +417,17 @@ jobs:
 
       - name: Grant Gradle execution permission
         run: chmod +x ./gradlew
+
+      - name: Verify Gradle JVM
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "JAVA_HOME=${JAVA_HOME}"
+          java -version
+          ./gradlew --version
+
+          ./gradlew --version | grep -E "JVM:.*21"
 
       - name: Run Android unit tests
         shell: bash
