@@ -1,36 +1,63 @@
+
 name: Build VICTOR-SALAKI Android VPN
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
+
   pull_request:
-    branches: [ main ]
+    branches:
+      - main
+
   workflow_dispatch:
     inputs:
       masterdnsvpn_repo:
-        description: "MasterDnsVPN GitHub repo (owner/repo)"
+        description: "MasterDnsVPN repository (owner/repo)"
+        required: true
         default: "RICKFROST25000/MasterDnsVPN"
-        required: false
+        type: string
+
       masterdnsvpn_ref:
-        description: "Pinned MasterDnsVPN commit SHA or tag"
+        description: "MasterDnsVPN branch, tag, or commit SHA"
+        required: true
         default: "main"
-        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: victor-salaki-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
-  TUN2SOCKS_REPO: "https://github.com/xjasonlyu/tun2socks.git"
-  TUN2SOCKS_TAG: "v2.6.0"
-  GO_VERSION: "1.23.x"
-  NDK_VERSION: "27.2.12479018"
-  STAGING_DIR: "build/native-staging"
+  TUN2SOCKS_REPO: https://github.com/xjasonlyu/tun2socks.git
+  TUN2SOCKS_TAG: v2.6.0
+
+  GO_VERSION: 1.23.x
+  NDK_VERSION: 27.2.12479018
+
+  STAGING_DIR: build/native-staging
 
 jobs:
   build-android:
+    name: Build Android VPN
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
+
+      # --------------------------------------------------
+      # 1. Checkout Android application
+      # --------------------------------------------------
+
       - name: Checkout application repository
         uses: actions/checkout@v4
+
+      # --------------------------------------------------
+      # 2. Java setup
+      # --------------------------------------------------
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -38,121 +65,381 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK & NDK
+      # --------------------------------------------------
+      # 3. Android SDK setup
+      # FIX: Do not install obsolete SDK package "tools"
+      # --------------------------------------------------
+
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Install NDK ${{ env.NDK_VERSION }}
-        run: sdkmanager "ndk;${{ env.NDK_VERSION }}"
+      # --------------------------------------------------
+      # 4. Install Android NDK
+      # --------------------------------------------------
 
-      - name: Set up Go ${{ env.GO_VERSION }}
+      - name: Install Android NDK
+        run: |
+          sdkmanager "ndk;${NDK_VERSION}"
+
+      # --------------------------------------------------
+      # 5. Go setup
+      # --------------------------------------------------
+
+      - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+          cache: false
 
-      - name: Install gomobile
+      - name: Install gomobile and gobind
+        env:
+          GOTOOLCHAIN: auto
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
+
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+          export PATH="$HOME/go/bin:$PATH"
+
           gomobile init
 
-      - name: Create explicit native staging directories
+          gomobile version
+
+      # --------------------------------------------------
+      # 6. Create explicit staging directories
+      # --------------------------------------------------
+
+      - name: Create native staging directories
         run: |
           mkdir -p "${STAGING_DIR}/tun2socks"
           mkdir -p "${STAGING_DIR}/masterdnsvpn/arm64-v8a"
           mkdir -p "${STAGING_DIR}/masterdnsvpn/armeabi-v7a"
+
           mkdir -p app/libs
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-          mkdir -p app/src/main/jniLibs/armeabi-v7a
 
-      - name: Fetch pinned tun2socks (${{ env.TUN2SOCKS_TAG }})
+          mkdir -p app/src/main/assets/native/arm64-v8a
+          mkdir -p app/src/main/assets/native/armeabi-v7a
+
+          touch "${STAGING_DIR}/SOURCE_COMMITS.txt"
+
+      # --------------------------------------------------
+      # 7. Fetch tun2socks v2.6.0
+      # --------------------------------------------------
+
+      - name: Fetch pinned tun2socks source
         run: |
-          git clone --depth 1 --branch "${TUN2SOCKS_TAG}" "${TUN2SOCKS_REPO}" /tmp/tun2socks
-          TUN2SOCKS_SHA=$(git -C /tmp/tun2socks rev-parse HEAD)
-          echo "tun2socks_commit=${TUN2SOCKS_SHA}" >> "${GITHUB_OUTPUT:-/dev/null}"
-          echo "TUN2SOCKS_COMMIT=${TUN2SOCKS_SHA}" | tee "${STAGING_DIR}/SOURCE_COMMITS.txt"
+          git clone \
+            --depth 1 \
+            --branch "${TUN2SOCKS_TAG}" \
+            "${TUN2SOCKS_REPO}" \
+            /tmp/tun2socks
 
-      - name: Build Android-compatible tun2socks Go AAR (arm64 + armv7)
+          TUN2SOCKS_SHA=$(git -C /tmp/tun2socks rev-parse HEAD)
+
+          echo "TUN2SOCKS_TAG=${TUN2SOCKS_TAG}" \
+            >> "${STAGING_DIR}/SOURCE_COMMITS.txt"
+
+          echo "TUN2SOCKS_COMMIT=${TUN2SOCKS_SHA}" \
+            >> "${STAGING_DIR}/SOURCE_COMMITS.txt"
+
+          echo "tun2socks commit: ${TUN2SOCKS_SHA}"
+
+      # --------------------------------------------------
+      # 8. Build tun2socks Android AAR
+      # --------------------------------------------------
+
+      - name: Build tun2socks Android AAR
         working-directory: /tmp/tun2socks
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+          GOTOOLCHAIN: auto
         run: |
+          export PATH="$HOME/go/bin:$PATH"
+
+          test -d engine
+
           gomobile bind \
-            -target=android/arm64,android/arm \
+            -target android \
             -androidapi 24 \
             -ldflags="-s -w" \
             -o "${GITHUB_WORKSPACE}/${STAGING_DIR}/tun2socks/tun2socks.aar" \
             ./engine
 
-      - name: Fetch MasterDnsVPN engine source
+          test -s "${GITHUB_WORKSPACE}/${STAGING_DIR}/tun2socks/tun2socks.aar"
+
+      # --------------------------------------------------
+      # 9. Fetch MasterDnsVPN source
+      # --------------------------------------------------
+
+      - name: Fetch MasterDnsVPN source
         env:
           MASTERDNSVPN_TOKEN: ${{ secrets.MASTERDNSVPN_REPO_TOKEN }}
           TARGET_REPO: ${{ inputs.masterdnsvpn_repo || 'RICKFROST25000/MasterDnsVPN' }}
           TARGET_REF: ${{ inputs.masterdnsvpn_ref || 'main' }}
         run: |
-          if [ -n "${MASTERDNSVPN_TOKEN}" ]; then
-            git clone --depth 1 --branch "${TARGET_REF}" \
-              "https://x-access-token:${MASTERDNSVPN_TOKEN}@github.com/${TARGET_REPO}.git" \
-              /tmp/masterdnsvpn
-          else
-            git clone --depth 1 --branch "${TARGET_REF}" \
-              "https://github.com/${TARGET_REPO}.git" \
-              /tmp/masterdnsvpn || \
-            git clone --depth 1 \
-              "https://github.com/masterking32/MasterDnsVPN.git" \
-              /tmp/masterdnsvpn
-          fi
-          MDNS_SHA=$(git -C /tmp/masterdnsvpn rev-parse HEAD)
-          echo "MASTERDNSVPN_COMMIT=${MDNS_SHA}" | tee -a "${STAGING_DIR}/SOURCE_COMMITS.txt"
+          set -euo pipefail
 
-      - name: Cross-compile MasterDnsVPN native client (arm64-v8a & armeabi-v7a)
+          if [[ ! "$TARGET_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "Invalid MasterDnsVPN repository name."
+            exit 1
+          fi
+
+          if [ -n "${MASTERDNSVPN_TOKEN}" ]; then
+
+            AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' \
+              "${MASTERDNSVPN_TOKEN}" | base64 -w0)"
+
+            git -c http.extraheader="${AUTH_HEADER}" \
+              clone --no-checkout \
+              "https://github.com/${TARGET_REPO}.git" \
+              /tmp/masterdnsvpn
+
+            git -c http.extraheader="${AUTH_HEADER}" \
+              -C /tmp/masterdnsvpn \
+              fetch --depth=1 origin "${TARGET_REF}"
+
+          else
+
+            echo "No MASTERDNSVPN_REPO_TOKEN provided."
+            echo "Attempting to access the specified public repository."
+
+            git clone --no-checkout \
+              "https://github.com/${TARGET_REPO}.git" \
+              /tmp/masterdnsvpn
+
+            git -C /tmp/masterdnsvpn \
+              fetch --depth=1 origin "${TARGET_REF}"
+
+          fi
+
+          git -C /tmp/masterdnsvpn checkout --detach FETCH_HEAD
+
+          MDNS_SHA=$(git -C /tmp/masterdnsvpn rev-parse HEAD)
+
+          echo "MASTERDNSVPN_REPOSITORY=${TARGET_REPO}" \
+            >> "${GITHUB_WORKSPACE}/${STAGING_DIR}/SOURCE_COMMITS.txt"
+
+          echo "MASTERDNSVPN_COMMIT=${MDNS_SHA}" \
+            >> "${GITHUB_WORKSPACE}/${STAGING_DIR}/SOURCE_COMMITS.txt"
+
+          echo "MasterDnsVPN commit: ${MDNS_SHA}"
+
+      # --------------------------------------------------
+      # 10. Verify MasterDnsVPN Go package
+      # --------------------------------------------------
+
+      - name: Verify MasterDnsVPN client package
+        working-directory: /tmp/masterdnsvpn
+        run: |
+          if [ ! -d "./cmd/client" ]; then
+            echo "ERROR: ./cmd/client does not exist."
+            echo "Inspect the MasterDnsVPN repository and correct CLIENT_PKG."
+            exit 1
+          fi
+
+          go list ./cmd/client
+
+      # --------------------------------------------------
+      # 11. Build MasterDnsVPN ARM64 executable
+      #
+      # IMPORTANT:
+      # This is an executable, NOT a shared library.
+      # Do not name it libmasterdnsvpn.so.
+      # --------------------------------------------------
+
+      - name: Build MasterDnsVPN ARM64
+        working-directory: /tmp/masterdnsvpn
         env:
           NDK_BIN: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin
         run: |
-          cd /tmp/masterdnsvpn
-          CLIENT_PKG="./cmd/client"
-          [ -d "${CLIENT_PKG}" ] || CLIENT_PKG="."
+          set -euo pipefail
 
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
-            CC="${NDK_BIN}/aarch64-linux-android24-clang" \
-            go build -ldflags="-s -w" \
-            -o "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/arm64-v8a/libmasterdnsvpn.so" \
-            "${CLIENT_PKG}"
+          CGO_ENABLED=1 \
+          GOOS=android \
+          GOARCH=arm64 \
+          CC="${NDK_BIN}/aarch64-linux-android24-clang" \
+          go build \
+            -trimpath \
+            -buildmode=pie \
+            -ldflags="-s -w" \
+            -o "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/arm64-v8a/masterdnsvpn-client" \
+            ./cmd/client
 
-          CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 \
-            CC="${NDK_BIN}/armv7a-linux-androideabi24-clang" \
-            go build -ldflags="-s -w" \
-            -o "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/armeabi-v7a/libmasterdnsvpn.so" \
-            "${CLIENT_PKG}"
+          test -s "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/arm64-v8a/masterdnsvpn-client"
 
-      - name: Stage native artifacts into Android project
+      # --------------------------------------------------
+      # 12. Build MasterDnsVPN ARMv7 executable
+      # --------------------------------------------------
+
+      - name: Build MasterDnsVPN ARMv7
+        working-directory: /tmp/masterdnsvpn
+        env:
+          NDK_BIN: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}/toolchains/llvm/prebuilt/linux-x86_64/bin
         run: |
-          cp "${STAGING_DIR}/tun2socks/tun2socks.aar" app/libs/tun2socks.aar
-          cp "${STAGING_DIR}/masterdnsvpn/arm64-v8a/libmasterdnsvpn.so" app/src/main/jniLibs/arm64-v8a/libmasterdnsvpn.so
-          cp "${STAGING_DIR}/masterdnsvpn/armeabi-v7a/libmasterdnsvpn.so" app/src/main/jniLibs/armeabi-v7a/libmasterdnsvpn.so
+          set -euo pipefail
 
-      - name: Verify native artifact formats, ABIs, and SHA-256 checksums
+          CGO_ENABLED=1 \
+          GOOS=android \
+          GOARCH=arm \
+          GOARM=7 \
+          CC="${NDK_BIN}/armv7a-linux-androideabi24-clang" \
+          go build \
+            -trimpath \
+            -buildmode=pie \
+            -ldflags="-s -w" \
+            -o "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/armeabi-v7a/masterdnsvpn-client" \
+            ./cmd/client
+
+          test -s "${GITHUB_WORKSPACE}/${STAGING_DIR}/masterdnsvpn/armeabi-v7a/masterdnsvpn-client"
+
+      # --------------------------------------------------
+      # 13. Stage AAR and Go executables
+      # --------------------------------------------------
+
+      - name: Stage native artifacts
         run: |
-          chmod +x scripts/verify_native_artifacts.sh
-          ./scripts/verify_native_artifacts.sh
+          set -euo pipefail
 
-      - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+          cp \
+            "${STAGING_DIR}/tun2socks/tun2socks.aar" \
+            app/libs/tun2socks.aar
+
+          cp \
+            "${STAGING_DIR}/masterdnsvpn/arm64-v8a/masterdnsvpn-client" \
+            app/src/main/assets/native/arm64-v8a/masterdnsvpn-client
+
+          cp \
+            "${STAGING_DIR}/masterdnsvpn/armeabi-v7a/masterdnsvpn-client" \
+            app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client
+
+          chmod 755 \
+            app/src/main/assets/native/arm64-v8a/masterdnsvpn-client
+
+          chmod 755 \
+            app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client
+
+      # --------------------------------------------------
+      # 14. Verify AAR ABIs
+      # --------------------------------------------------
+
+      - name: Verify tun2socks AAR
+        run: |
+          set -euo pipefail
+
+          AAR="app/libs/tun2socks.aar"
+
+          unzip -l "${AAR}" > "${STAGING_DIR}/tun2socks-aar-list.txt"
+
+          grep -q "jni/arm64-v8a/libgojni.so" \
+            "${STAGING_DIR}/tun2socks-aar-list.txt"
+
+          grep -q "jni/armeabi-v7a/libgojni.so" \
+            "${STAGING_DIR}/tun2socks-aar-list.txt"
+
+          echo "tun2socks AAR contains required Android ABIs."
+
+      # --------------------------------------------------
+      # 15. Verify MasterDnsVPN executable architectures
+      # --------------------------------------------------
+
+      - name: Verify MasterDnsVPN executables
+        run: |
+          set -euo pipefail
+
+          ARM64="app/src/main/assets/native/arm64-v8a/masterdnsvpn-client"
+          ARM32="app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client"
+
+          readelf -h "${ARM64}" > "${STAGING_DIR}/arm64-elf.txt"
+          readelf -h "${ARM32}" > "${STAGING_DIR}/arm32-elf.txt"
+
+          grep -q "AArch64" "${STAGING_DIR}/arm64-elf.txt"
+          grep -q "ARM" "${STAGING_DIR}/arm32-elf.txt"
+
+          file "${ARM64}"
+          file "${ARM32}"
+
+          echo "Both MasterDnsVPN executable architectures verified."
+
+      # --------------------------------------------------
+      # 16. Generate checksums
+      # --------------------------------------------------
+
+      - name: Generate SHA-256 checksums
+        run: |
+          set -euo pipefail
+
+          sha256sum \
+            app/libs/tun2socks.aar \
+            app/src/main/assets/native/arm64-v8a/masterdnsvpn-client \
+            app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client \
+            > "${STAGING_DIR}/SHA256SUMS.txt"
+
+          cat "${STAGING_DIR}/SHA256SUMS.txt"
+
+      # --------------------------------------------------
+      # 17. Run Android unit and Robolectric tests
+      # --------------------------------------------------
+
+      - name: Run unit and Robolectric tests
+        run: |
+          ./gradlew --no-daemon \
+            :app:testDebugUnitTest \
+            --stacktrace
+
+      # --------------------------------------------------
+      # 18. Build Android debug APK
+      # --------------------------------------------------
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          ./gradlew --no-daemon \
+            :app:assembleDebug \
+            --stacktrace
 
-      - name: Upload Debug APK artifact
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+      # --------------------------------------------------
+      # 19. Upload APK
+      # --------------------------------------------------
+
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: victor-salaki-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Upload build, test, and checksum reports
+      # --------------------------------------------------
+      # 20. Upload native artifacts
+      # --------------------------------------------------
+
+      - name: Upload native artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: victor-salaki-native-artifacts
+          path: |
+            app/libs/tun2socks.aar
+            app/src/main/assets/native/arm64-v8a/masterdnsvpn-client
+            app/src/main/assets/native/armeabi-v7a/masterdnsvpn-client
+          if-no-files-found: error
+          retention-days: 14
+
+      # --------------------------------------------------
+      # 21. Upload build and test reports
+      # --------------------------------------------------
+
+      - name: Upload build reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: victor-salaki-build-reports
           path: |
-            ${{ env.STAGING_DIR }}/SOURCE_COMMITS.txt
-            ${{ env.STAGING_DIR }}/SHA256SUMS.txt
+            build/native-staging/
             app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
