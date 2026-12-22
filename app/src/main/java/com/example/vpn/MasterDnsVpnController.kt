@@ -149,6 +149,9 @@ class NativeMasterDnsEngineAdapter(
                 .directory(configFile.parentFile)
                 .redirectErrorStream(true)
                 .start()
+            // The Android app is non-interactive. Closing stdin prevents the
+            // upstream CLI's "Press Enter to exit" error path from hanging.
+            runCatching { proc.outputStream.close() }
             process = proc
             readerJob = scope.launch {
                 runCatching {
