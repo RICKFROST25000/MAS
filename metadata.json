@@ -1,0 +1,6 @@
+{
+  "name": "VICTOR-SALAKI",
+  "description": "Android VPN client using VpnService, tun2socks, and MasterDnsVPN DNS tunneling with three independent profiles, packet duplication 1-12, and live telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

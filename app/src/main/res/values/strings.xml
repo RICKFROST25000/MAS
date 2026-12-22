@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">VICTOR-SALAKI</string>
+    <string name="notification_channel_name">VPN Tunnel Status</string>
+    <string name="notification_channel_desc">Shows active VpnService, tun2socks, and MasterDnsVPN connection state.</string>
+    <string name="notification_action_disconnect">Disconnect</string>
+
+    <string name="nav_tunnel">Tunnel</string>
+    <string name="nav_profiles">Profiles</string>
+    <string name="nav_resolvers">Resolvers</string>
+    <string name="nav_lab">Lab</string>
+    <string name="nav_telemetry">Telemetry</string>
+
+    <string name="vpn_connect">Connect</string>
+    <string name="vpn_disconnect">Disconnect</string>
+    <string name="vpn_cancel">Cancel</string>
+    <string name="vpn_status_disconnected">Disconnected</string>
+    <string name="vpn_status_connecting">Connecting</string>
+    <string name="vpn_status_verifying">Verifying Traffic</string>
+    <string name="vpn_status_connected">Connected</string>
+    <string name="vpn_status_recovering">Recovering Network</string>
+    <string name="vpn_status_stopping">Stopping</string>
+    <string name="vpn_status_error">Attention Needed</string>
+
+    <string name="cd_vpn_toggle">Toggle VPN connection</string>
+    <string name="cd_profile_icon">VPN profile selector</string>
+    <string name="cd_copy_config">Copy configuration</string>
+    <string name="cd_export_report">Export diagnostic report</string>
+    <string name="cd_clear_logs">Clear telemetry logs</string>
+    <string name="cd_add_resolver">Add resolver</string>
+    <string name="cd_remove_resolver">Remove resolver</string>
+    <string name="cd_test_resolvers">Run resolver health tests</string>
+    <string name="cd_toggle_secret">Show or hide secret key</string>
+    <string name="cd_adaptive_info">Adaptive packet duplication</string>
+    <string name="cd_status_indicator">Connection status indicator</string>
+</resources>
