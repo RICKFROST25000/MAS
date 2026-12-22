@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       masterdnsvpn_ref:
-        description: MasterDnsVPN branch, tag, or commit
+        description: MasterDnsVPN branch, tag, or commit SHA
         required: true
         default: main
         type: string
@@ -14,7 +14,7 @@ on:
     branches:
       - main
     paths:
-      - ".github/workflows/android-masterdnsvpn-build.yml"
+      - ".github/workflows/build-android.yml"
       - "app/**"
       - "gradle/**"
       - "*.gradle.kts"
@@ -36,8 +36,7 @@ env:
   GO_VERSION: "1.24.x"
   NDK_VERSION: "27.2.12479018"
 
-  ANDROID_COMPILE_SDK: "36"
-  ANDROID_BUILD_TOOLS: "36.0.0"
+  ANDROID_COMPILE_SDK: "37.0"
   ANDROID_API: "24"
 
   STAGING_DIR: build/native-staging
@@ -46,7 +45,7 @@ jobs:
   build:
     name: Build VICTOR-SALAKI Android VPN
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
 
@@ -67,12 +66,12 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
       # -----------------------------------------
-      # FIXED ANDROID SDK INSTALLATION
+      # INSTALL ANDROID SDK
       # -----------------------------------------
 
       - name: Install Android SDK components
@@ -80,33 +79,27 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Accepting Android SDK licences..."
+          echo "Installing Android SDK components..."
 
-          yes | sdkmanager --licenses >/dev/null
-
-          echo "Installing Android SDK packages..."
-
-          sdkmanager \
+          sdkmanager --channel=3 \
             "platforms;android-${ANDROID_COMPILE_SDK}" \
-            "build-tools;${ANDROID_BUILD_TOOLS}" \
             "ndk;${NDK_VERSION}"
 
           echo "Verifying Android SDK installation..."
 
           test -d "${ANDROID_HOME}/platforms/android-${ANDROID_COMPILE_SDK}"
-          test -d "${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}"
           test -d "${ANDROID_HOME}/ndk/${NDK_VERSION}"
 
-          echo "ANDROID_HOME=${ANDROID_HOME}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
-          echo "Android SDK installation completed."
+          echo "Android SDK installation verified."
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+          cache: false
 
       - name: Prepare build directories
         shell: bash
@@ -181,7 +174,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          go get golang.org/x/mobile/bind
+          go get -tool golang.org/x/mobile/cmd/gobind
 
           go mod download
 
@@ -253,29 +246,23 @@ jobs:
 
           REPO_URL="https://github.com/${MASTERDNSVPN_REPO}.git"
 
-          if [ -n "${MASTERDNSVPN_REPO_TOKEN:-}" ]; then
+          mkdir -p /tmp/masterdnsvpn
+          cd /tmp/masterdnsvpn
 
+          git init
+          git remote add origin "${REPO_URL}"
+
+          if [ -n "${MASTERDNSVPN_REPO_TOKEN:-}" ]; then
             AUTH="$(printf 'x-access-token:%s' \
               "${MASTERDNSVPN_REPO_TOKEN}" | base64 -w0)"
 
             git -c "http.extraheader=AUTHORIZATION: basic ${AUTH}" \
-              clone \
-              --depth 1 \
-              --branch "${MASTERDNSVPN_REF}" \
-              "${REPO_URL}" \
-              /tmp/masterdnsvpn
-
+              fetch --depth 1 origin "${MASTERDNSVPN_REF}"
           else
-
-            git clone \
-              --depth 1 \
-              --branch "${MASTERDNSVPN_REF}" \
-              "${REPO_URL}" \
-              /tmp/masterdnsvpn
-
+            git fetch --depth 1 origin "${MASTERDNSVPN_REF}"
           fi
 
-          cd /tmp/masterdnsvpn
+          git checkout --detach FETCH_HEAD
 
           echo "MasterDnsVPN revision:"
           git rev-parse HEAD
